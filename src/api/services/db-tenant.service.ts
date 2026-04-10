@@ -1,25 +1,27 @@
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { env } from '../config/process-env.js';
-import { SERVICE_CONFIG } from '../config/service-config.js';
-import { prismaClientManager } from '../database/prisma.connection.js';
-import { InternalServerError } from '../exception-handling/app.exception.js';
-import { PrismaClient, Prisma } from '../generated/prisma/client.js';
-import { printError, printInfo } from '../shared/logger.js';
+import { buildMasterDatabaseUrl, buildTenantDatabaseUrl } from '../../database/tenant-storage.util.js';
+import { prismaClientManager } from '../../database/prisma-db.connection.js';
+import { InternalServerError } from '../../exception-handling/app.exception.js';
+import { ValidationError } from '../../exception-handling/app.exception.js';
+import { PrismaClient, Prisma, PG_EntrySource, PG_SyncStatus } from '../../generated/prisma/client.js';
+import { printError, printInfo } from '../../shared/logger.js';
 
-import type { IResponseSchema } from '../interfaces-and-types/common.interface.js';
+import type { ICreateTenantDatabaseBody, ISeedTenantDataBody } from '../../interfaces-and-types/db-tenant.interface.js';
+import type { IResponseSchema } from '../../interfaces-and-types/common.interface.js';
+import { SERVICE_CONFIG } from '../../config/service-config.js';
 
 const execAsync = promisify(exec);
 
-class TenantService {
-  private _icon = '🏢';
+export class DbTenantService {
+  private _icon = '🔒';
 
   private get _masterDb() {
     return prismaClientManager.getMasterClient();
   }
 
-  public async createTenant(dbName: string): Promise<void> {
+  private async createTenant(dbName: string): Promise<void> {
     const logAction = 'CREATE-TENANT';
     let directDB: PrismaClient | null = null;
     let databaseCreated = false;
@@ -29,16 +31,10 @@ class TenantService {
         throw new Error(`Invalid database name format: ${dbName}`);
       }
 
-      const encodedUser = encodeURIComponent(env.POSTGRES_USER);
-      const encodedPassword = encodeURIComponent(env.POSTGRES_PASSWORD);
-      const PG_DB_URL = `postgresql://${encodedUser}:${encodedPassword}@${env.POSTGRES_HOST}:${env.POSTGRES_PORT}`;
       const safeDbIdentifier = Prisma.raw(`"${dbName.replaceAll('"', '""')}"`);
-
-      // DDL operations like CREATE DATABASE must go directly to PostgreSQL
-      const directPostgresUrl = `${PG_DB_URL}/${SERVICE_CONFIG.masterDbName}`;
       const adapter = new PrismaPg({
-        connectionString: directPostgresUrl,
-        max: 1, // Single connection for DDL operations
+        connectionString: buildMasterDatabaseUrl(),
+        max: 1,
         connectionTimeoutMillis: 30 * 1000,
         idleTimeoutMillis: 5 * 1000,
         allowExitOnIdle: true,
@@ -46,30 +42,22 @@ class TenantService {
       directDB = new PrismaClient({ adapter });
 
       printInfo(this._icon, logAction, dbName, '', 'Creating database...');
-
-      // Create tenant database with proper escaping using validated name
       await directDB.$executeRaw(Prisma.sql`CREATE DATABASE ${safeDbIdentifier}`);
       databaseCreated = true;
 
       printInfo(this._icon, logAction, dbName, '', 'Database created, running migrations...');
 
-      // Apply migrations to tenant database using async execution
-      const tenantDbUrl = `${PG_DB_URL}/${encodeURIComponent(dbName)}`;
-
-      // Use async exec to avoid blocking the event loop
-      // Set a reasonable timeout for migrations (5 minutes)
+      const tenantDbUrl = buildTenantDatabaseUrl(dbName);
       const { stdout, stderr } = await execAsync('npx prisma migrate deploy', {
         env: { ...process.env, PRISMA_DATABASE_URL: tenantDbUrl }, // eslint-disable-line no-restricted-syntax
-        timeout: 5 * 60 * 1000, // 5 minutes timeout
-        maxBuffer: 10 * 1024 * 1024, // 10MB buffer for output
+        timeout: 5 * 60 * 1000,
+        maxBuffer: 10 * 1024 * 1024,
       });
 
-      // Log any warnings from stderr (Prisma often outputs info to stderr)
       if (stderr && !stderr.includes('Prisma schema loaded')) {
         printInfo(this._icon, logAction, dbName, 'MIGRATION-STDERR', stderr);
       }
 
-      // Verify migration success
       if (!stdout.includes('All migrations have been successfully applied') && !stdout.includes('No pending migrations')) {
         printError(this._icon, logAction, dbName, '', `Migration output: ${stdout}`);
         throw new Error('Migration did not complete successfully');
@@ -77,10 +65,8 @@ class TenantService {
 
       printInfo(this._icon, logAction, dbName, '', 'Migration completed successfully');
     } catch (error) {
-      const errorMessage = String(error);
-      printError(this._icon, logAction, dbName, '', `Failed to create tenant: ${errorMessage}`);
+      printError(this._icon, logAction, dbName, '', `Failed to create tenant: ${String(error)}`);
 
-      // Cleanup the created database if it was created but subsequent steps failed
       if (directDB && databaseCreated) {
         try {
           const safeDbIdentifier = Prisma.raw(`"${dbName.replaceAll('"', '""')}"`);
@@ -93,7 +79,6 @@ class TenantService {
 
       throw new InternalServerError('Failed to create tenant database');
     } finally {
-      // Always disconnect the direct connection
       if (directDB) {
         await directDB.$disconnect().catch((error: unknown) => {
           printError(this._icon, logAction, dbName, '', `Failed to disconnect: ${String(error)}`);
@@ -102,13 +87,178 @@ class TenantService {
     }
   }
 
-  // Apply migrations to all tenant databases
-  public async applyMigrationsToAllTenants(): Promise<void> {
+  private async dropTenant(dbName: string): Promise<void> {
+    const logAction = 'DROP-TENANT';
+    let directDB: PrismaClient | null = null;
+
+    try {
+      if (!/^[a-zA-Z0-9_-]+$/.test(dbName)) {
+        throw new Error(`Invalid database name format: ${dbName}`);
+      }
+
+      const safeDbIdentifier = Prisma.raw(`"${dbName.replaceAll('"', '""')}"`);
+      const adapter = new PrismaPg({
+        connectionString: buildMasterDatabaseUrl(),
+        max: 1,
+        connectionTimeoutMillis: 30 * 1000,
+        idleTimeoutMillis: 5 * 1000,
+        allowExitOnIdle: true,
+      });
+      directDB = new PrismaClient({ adapter });
+
+      printInfo(this._icon, logAction, dbName, '', 'Dropping database...');
+      await directDB.$executeRaw(Prisma.sql`DROP DATABASE IF EXISTS ${safeDbIdentifier}`);
+      printInfo(this._icon, logAction, dbName, '', 'Database dropped');
+    } catch (error) {
+      printError(this._icon, logAction, dbName, '', `Failed to drop tenant database: ${String(error)}`);
+      throw new InternalServerError('Failed to cleanup tenant database');
+    } finally {
+      if (directDB) {
+        await directDB.$disconnect().catch((error: unknown) => {
+          printError(this._icon, logAction, dbName, '', `Failed to disconnect: ${String(error)}`);
+        });
+      }
+    }
+  }
+
+  async createTenantDatabase(input: ICreateTenantDatabaseBody): Promise<IResponseSchema> {
+    const logAction = 'CREATE-TENANT-DATABASE';
+
+    const { tenantBusinessName, tenantDbName } = input;
+    const normalizedTenantDbName = `${SERVICE_CONFIG.dbNamePrefix}${tenantDbName.toLowerCase().replaceAll(' ', '_')}`;
+
+    const logHelper = `Business Name: ${tenantBusinessName}`;
+    printInfo(this._icon, logAction, normalizedTenantDbName, logHelper, 'Initiated');
+
+    const existingTenant = await this._masterDb.dbTenant.findFirst({
+      where: {
+        dbName: normalizedTenantDbName,
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    if (existingTenant) {
+      throw new ValidationError('Same Name Tenant Database Already Exists in Master Database');
+    }
+
+    await this.createTenant(normalizedTenantDbName);
+
+    try {
+      await this._masterDb.dbTenant.create({
+        data: {
+          dbName: normalizedTenantDbName,
+          businessName: tenantBusinessName,
+        },
+      });
+    } catch (error) {
+      await this.dropTenant(normalizedTenantDbName);
+      throw error;
+    }
+
+    printInfo(this._icon, logAction, normalizedTenantDbName, logHelper, 'Completed');
+
+    return {
+      status: true,
+      message: 'Tenant Database Created Successfully',
+      data: { tenantDbName: normalizedTenantDbName },
+    };
+  }
+
+  async listTenants(): Promise<IResponseSchema> {
+    const tenants = await this._masterDb.dbTenant.findMany({
+      orderBy: {
+        createdAt: 'asc',
+      },
+      select: {
+        id: true,
+        dbName: true,
+        businessName: true,
+        isActive: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+
+    return {
+      status: true,
+      message: 'Database tenants fetched successfully',
+      data: tenants,
+      metadata: {
+        count: tenants.length,
+      },
+    };
+  }
+
+  async seedTenantData(input: ISeedTenantDataBody): Promise<IResponseSchema> {
+    const logAction = 'SEED-TENANT-DATA';
+    const logHelper = `Tenant ID: ${input.tenantId}, Business ID: ${input.businessId}`;
+    printInfo(this._icon, logAction, '', logHelper, 'Initiated');
+
+    const masterData = await this._masterDb.dbTenant.findFirst({
+      where: {
+        id: input.tenantId,
+      },
+      select: {
+        dbName: true,
+      },
+    });
+
+    if (!masterData) {
+      throw new ValidationError('Invalid Tenant ID');
+    }
+
+    const dbName = masterData.dbName;
+    const { businessId } = input;
+    const itemsToCreate = 1000;
+    const contactsToCreate = 1000;
+
+    await prismaClientManager.withTenantClient(dbName, async (tenantDb) => {
+      const items = [];
+      for (let i = 0; i < itemsToCreate; i++) {
+        items.push({
+          businessId,
+          name: `Test Item ${i + 1}`,
+          salePrice: 0,
+          purchasePrice: 0,
+          isSold: i % 2 === 0,
+          source: PG_EntrySource.MANUAL,
+          syncStatus: PG_SyncStatus.PENDING,
+        });
+      }
+
+      const contacts = [];
+      for (let i = 0; i < contactsToCreate; i++) {
+        contacts.push({
+          businessId,
+          name: `Test Contact ${i + 1}`,
+          isCustomer: i % 2 === 0,
+          source: PG_EntrySource.MANUAL,
+          syncStatus: PG_SyncStatus.PENDING,
+        });
+      }
+
+      await tenantDb.$transaction([tenantDb.item.createMany({ data: items }), tenantDb.contact.createMany({ data: contacts })]);
+    });
+
+    printInfo(this._icon, logAction, dbName, logHelper, 'Completed');
+
+    return {
+      status: true,
+      message: 'Tenant Data Seeded Successfully',
+      data: {
+        items: itemsToCreate,
+        contacts: contactsToCreate,
+      },
+    };
+  }
+
+  async applyMigrationsToAllTenants(): Promise<void> {
     const logAction = 'APPLY-MIGRATIONS';
     printInfo(this._icon, logAction, '', '', 'Starting migration for all tenants');
 
-    // Fetch all active tenants from the master database
-    const tenants = await this._masterDb.tenant.findMany({
+    const tenants = await this._masterDb.dbTenant.findMany({
       where: {
         isActive: true,
       },
@@ -120,25 +270,19 @@ class TenantService {
       return;
     }
 
-    const PG_DB_URL = `postgresql://${env.POSTGRES_USER}:${env.POSTGRES_PASSWORD}@${env.POSTGRES_HOST}:${env.POSTGRES_PORT}`;
-
-    // Process migrations sequentially to avoid overwhelming the database
-    // Migrations are heavy operations and should not be parallelized
     let successCount = 0;
     let failureCount = 0;
 
     for (const tenant of tenants) {
       const tenantDbName = tenant.dbName;
-
-      const tenantDbUrl = `${PG_DB_URL}/${tenantDbName}`;
+      const tenantDbUrl = buildTenantDatabaseUrl(tenantDbName);
 
       printInfo(this._icon, logAction, tenantDbName, '', 'Applying migrations to tenant');
 
       try {
-        // Run Prisma migrations for the tenant database with async exec
         const { stdout, stderr } = await execAsync('npx prisma migrate deploy', {
           env: { ...process.env, PRISMA_DATABASE_URL: tenantDbUrl }, // eslint-disable-line no-restricted-syntax
-          timeout: 5 * 60 * 1000, // 5 minutes timeout per tenant
+          timeout: 5 * 60 * 1000,
           maxBuffer: 10 * 1024 * 1024,
         });
 
@@ -163,19 +307,18 @@ class TenantService {
     );
   }
 
-  public async modifyDataForAllTenants(): Promise<IResponseSchema> {
+  async modifyDataForAllTenants(): Promise<IResponseSchema> {
     const logAction = 'MODIFY-DATA-FOR-ALL-TENANTS';
     try {
       printInfo(this._icon, logAction, '', '', 'Initiated');
 
-      const tenants = await this._masterDb.tenant.findMany({
+      const tenants = await this._masterDb.dbTenant.findMany({
         where: {
           isActive: true,
         },
         select: { id: true, dbName: true },
       });
 
-      // Filter out tenants with invalid dbName
       const validTenants = tenants.filter(
         (tenant): tenant is typeof tenant & { dbName: string } => typeof tenant.dbName === 'string' && tenant.dbName.trim() !== '',
       );
@@ -191,7 +334,7 @@ class TenantService {
 
       printInfo(this._icon, logAction, '', '', `Found ${String(validTenants.length)} tenants to migrate`);
 
-      const MAX_CONCURRENT_CONNECTIONS = Math.floor(prismaClientManager.getMetrics().maxConnections * 0.5);
+      const MAX_CONCURRENT_CONNECTIONS = Math.floor(prismaClientManager.getMetrics().maxTenantClients * 0.5);
       const BATCH_SIZE = Math.max(1, MAX_CONCURRENT_CONNECTIONS);
       const batches = this._chunkArray(validTenants, BATCH_SIZE);
 
@@ -221,14 +364,11 @@ class TenantService {
           const tenantDbName = tenant.dbName;
 
           try {
-            // Only check for new connection creation if we don't already have a connection for this tenant
             if (!prismaClientManager.hasTenantConnection(tenantDbName)) {
-              // Wait for connection availability if pool is getting full (only when we need to create NEW connection)
               let waitCount = 0;
               while (!prismaClientManager.canCreateConnection()) {
                 waitCount++;
                 if (waitCount > 3) {
-                  // If we've been waiting too long, return failure to skip this tenant
                   printError(
                     this._icon,
                     'CONNECTION-POOL-FULL',
@@ -242,26 +382,24 @@ class TenantService {
               }
             }
 
-            const tenantDb = await prismaClientManager.getTenantClient(tenantDbName);
-
-            // Perform all database operations in a transaction for atomicity
-            await tenantDb.$transaction(async (tx) => {
-              // Update items only if not already processed (for idempotency)
-              await tx.item.updateMany({
-                where: { businessId: 'xxxx' },
-                data: {
-                  isSold: true,
-                },
-              });
-              await tx.contact.updateMany({
-                where: { businessId: 'xxxx' },
-                data: {
-                  isCustomer: true,
-                },
+            await prismaClientManager.withTenantClient(tenantDbName, async (tenantDb) => {
+              await tenantDb.$transaction(async (tx) => {
+                await tx.item.updateMany({
+                  where: { businessId: 'xxxx' },
+                  data: {
+                    isSold: true,
+                  },
+                });
+                await tx.contact.updateMany({
+                  where: { businessId: 'xxxx' },
+                  data: {
+                    isCustomer: true,
+                  },
+                });
               });
             });
 
-            printInfo(this._icon, logAction, tenantDbName, '', `Successfully updated records`);
+            printInfo(this._icon, logAction, tenantDbName, '', 'Successfully updated records');
 
             return { success: true, tenantDbName };
           } catch (error) {
@@ -269,7 +407,6 @@ class TenantService {
             printError(this._icon, logAction, tenantDbName, '', `Migration failed: ${errorMessage}`);
             return { success: false, tenantDbName, error: errorMessage };
           } finally {
-            // Always cleanup connection after processing to prevent pool exhaustion
             try {
               await prismaClientManager.disconnectTenantClient(tenantDbName);
             } catch (disconnectError) {
@@ -278,10 +415,8 @@ class TenantService {
           }
         });
 
-        // Wait for current batch to complete before processing next batch
         const batchResults = await Promise.allSettled(batchPromises);
 
-        // Process results and add successful ones
         for (const result of batchResults) {
           processedCount++;
           if (result.status === 'fulfilled') {
@@ -296,7 +431,6 @@ class TenantService {
           }
         }
 
-        // Log progress
         const progressPercent = Math.round((processedCount / validTenants.length) * 100);
         const utilization = prismaClientManager.getConnectionUtilization();
         printInfo(
@@ -307,14 +441,11 @@ class TenantService {
           `Progress: ${String(processedCount)}/${String(validTenants.length)} (${String(progressPercent)}%) | Success: ${String(successCount)} | Failures: ${String(failureCount)} | Connection usage: ${String(utilization)}%`,
         );
 
-        // Delay between batches to allow connection cleanup and prevent overwhelming the system
         if (batchIndex < batches.length - 1) {
-          // Wait between batches to ensure connections are properly cleaned up
           await new Promise((resolve) => setTimeout(resolve, 1000));
 
-          // Log connection pool status after cleanup
-          const utilization = prismaClientManager.getConnectionUtilization();
-          printInfo(this._icon, logAction, '', '', `Connection pool status after batch cleanup: ${String(utilization)}%`);
+          const updatedUtilization = prismaClientManager.getConnectionUtilization();
+          printInfo(this._icon, logAction, '', '', `Connection pool status after batch cleanup: ${String(updatedUtilization)}%`);
         }
       }
 
@@ -326,7 +457,6 @@ class TenantService {
         `Completed processing tenants - Success: ${String(successCount)}, Failures: ${String(failureCount)}`,
       );
 
-      // Prepare response data
       const responseData = {
         totalTenants: validTenants.length,
         successCount,
@@ -368,9 +498,6 @@ class TenantService {
     }
   }
 
-  /**
-   * Helper method to chunk array into smaller batches
-   */
   private _chunkArray<T>(array: T[], chunkSize: number): T[][] {
     const chunks: T[][] = [];
     for (let i = 0; i < array.length; i += chunkSize) {
@@ -379,5 +506,3 @@ class TenantService {
     return chunks;
   }
 }
-
-export default TenantService;

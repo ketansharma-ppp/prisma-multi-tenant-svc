@@ -1,12 +1,15 @@
 import { PrismaPg } from '@prisma/adapter-pg';
 import { env } from '../config/process-env.js';
 import { SERVICE_CONFIG } from '../config/service-config.js';
+import { DEFAULT_POSTGRES_SCHEMA, buildMasterDatabaseUrl, buildTenantDatabaseUrl } from './tenant-storage.util.js';
 import { PrismaClient, Prisma } from '../generated/prisma/client.js';
 import { logger } from '../shared/logger.js';
 
 interface TenantConnection {
   client: PrismaClient;
   lastUsed: number;
+  activeOperations: number;
+  pendingDisconnect: boolean;
 }
 
 type ConnectionLock = Map<string, Promise<PrismaClient>>;
@@ -64,17 +67,30 @@ class PrismaClientManager {
     this.isShuttingDown = false;
     this.config = CONNECTION_MANAGER_CONFIG;
 
-    this.masterClient = this._createPrismaClient(SERVICE_CONFIG.masterDbName, env.PRISMA_DATABASE_URL, MASTER_POOL_CONFIG);
+    this.masterClient = this._createPrismaClient(
+      SERVICE_CONFIG.masterDbName,
+      buildMasterDatabaseUrl(DEFAULT_POSTGRES_SCHEMA),
+      MASTER_POOL_CONFIG,
+      DEFAULT_POSTGRES_SCHEMA,
+    );
     this.tenantClients = new Map();
     this._startCleanupJob();
   }
 
-  private _createPrismaClient(name: string, url: string, poolConfig: typeof MASTER_POOL_CONFIG | typeof TENANT_POOL_CONFIG): PrismaClient {
+  private _createPrismaClient(
+    name: string,
+    url: string,
+    poolConfig: typeof MASTER_POOL_CONFIG | typeof TENANT_POOL_CONFIG,
+    schema: string = DEFAULT_POSTGRES_SCHEMA,
+  ): PrismaClient {
     try {
-      const adapter = new PrismaPg({
-        connectionString: url,
-        ...poolConfig,
-      });
+      const adapter = new PrismaPg(
+        {
+          connectionString: url,
+          ...poolConfig,
+        },
+        { schema },
+      );
 
       const client = new PrismaClient({
         adapter,
@@ -179,11 +195,11 @@ class PrismaClientManager {
 
   private async _createTenantConnection(tenantId: string): Promise<PrismaClient> {
     const activeAndPendingConnections = this.tenantClients.size + this.connectionLocks.size;
-    if (activeAndPendingConnections > this.config.MAX_CONNECTIONS) {
+    if (activeAndPendingConnections >= this.config.MAX_CONNECTIONS) {
       await this._evictOldestTenantConnection();
     }
 
-    if (this.tenantClients.size + this.connectionLocks.size > this.config.MAX_CONNECTIONS) {
+    if (this.tenantClients.size + this.connectionLocks.size >= this.config.MAX_CONNECTIONS) {
       throw new Error(
         `Connection pool exhausted: ${this.tenantClients.size}/${this.config.MAX_CONNECTIONS}. Cannot connect tenant ${tenantId}.`,
       );
@@ -192,12 +208,14 @@ class PrismaClientManager {
     const tenantDbUrl = this._buildConnectionUrl(tenantId);
 
     try {
-      const client = this._createPrismaClient(tenantId, tenantDbUrl, TENANT_POOL_CONFIG);
+      const client = this._createPrismaClient(tenantId, tenantDbUrl, TENANT_POOL_CONFIG, DEFAULT_POSTGRES_SCHEMA);
       await this._probeConnection(client, tenantId);
 
       this.tenantClients.set(tenantId, {
         client,
         lastUsed: Date.now(),
+        activeOperations: 0,
+        pendingDisconnect: false,
       });
 
       return client;
@@ -211,7 +229,9 @@ class PrismaClientManager {
   private async _evictOldestTenantConnection(): Promise<void> {
     if (this.tenantClients.size === 0) return;
 
-    const oldestConnection = [...this.tenantClients.entries()].toSorted(([, a], [, b]) => a.lastUsed - b.lastUsed)[0];
+    const oldestConnection = [...this.tenantClients.entries()]
+      .filter(([, connection]) => connection.activeOperations === 0)
+      .toSorted(([, a], [, b]) => a.lastUsed - b.lastUsed)[0];
     if (!oldestConnection) return;
 
     const [tenantId] = oldestConnection;
@@ -219,7 +239,26 @@ class PrismaClientManager {
     logger.warn(`⚠️ Evicted least-recently-used tenant connection: ${tenantId}`);
   }
 
+  async withTenantClient<T>(tenantId: string, operation: (client: PrismaClient) => Promise<T>): Promise<T> {
+    const client = await this.getTenantClient(tenantId);
+    this._markTenantOperationStart(tenantId);
+
+    try {
+      return await operation(client);
+    } finally {
+      await this._markTenantOperationComplete(tenantId);
+    }
+  }
+
   async disconnectTenantClient(tenantId: string): Promise<void> {
+    const connection = this.tenantClients.get(tenantId);
+    if (!connection) return;
+
+    if (connection.activeOperations > 0) {
+      connection.pendingDisconnect = true;
+      return;
+    }
+
     await this._disconnectTenant(tenantId);
   }
 
@@ -244,6 +283,10 @@ class PrismaClientManager {
   private async _disconnectTenant(tenantId: string): Promise<void> {
     const connection = this.tenantClients.get(tenantId);
     if (!connection) return;
+    if (connection.activeOperations > 0) {
+      connection.pendingDisconnect = true;
+      return;
+    }
 
     this.tenantClients.delete(tenantId);
 
@@ -260,7 +303,7 @@ class PrismaClientManager {
     const disconnectPromises: Promise<void>[] = [];
 
     for (const [tenantId, connection] of this.tenantClients) {
-      if (now - connection.lastUsed > this.config.MAX_IDLE_TIME_MS) {
+      if (connection.activeOperations === 0 && now - connection.lastUsed > this.config.MAX_IDLE_TIME_MS) {
         disconnectPromises.push(this._disconnectTenant(tenantId));
       }
     }
@@ -271,9 +314,7 @@ class PrismaClientManager {
   }
 
   private _buildConnectionUrl(databaseName: string): string {
-    const user = encodeURIComponent(env.POSTGRES_USER);
-    const password = encodeURIComponent(env.POSTGRES_PASSWORD);
-    return `postgresql://${user}:${password}@${env.POSTGRES_HOST}:${env.POSTGRES_PORT}/${databaseName}`;
+    return buildTenantDatabaseUrl(databaseName);
   }
 
   private _startCleanupJob(): void {
@@ -307,7 +348,13 @@ class PrismaClientManager {
 
       await this.masterClient.$disconnect();
 
-      const disconnectPromises = [...this.tenantClients.keys()].map((tenantId) => this._disconnectTenant(tenantId));
+      const disconnectPromises = [...this.tenantClients.keys()].map(async (tenantId) => {
+        const connection = this.tenantClients.get(tenantId);
+        if (connection) {
+          connection.pendingDisconnect = true;
+        }
+        await this._disconnectTenant(tenantId);
+      });
       await Promise.allSettled(disconnectPromises);
 
       logger.info('✅ All database connections closed successfully');
@@ -317,18 +364,69 @@ class PrismaClientManager {
     }
   }
 
+  private _markTenantOperationStart(tenantId: string): void {
+    const connection = this.tenantClients.get(tenantId);
+    if (!connection) {
+      throw new Error(`Tenant connection not found for ${tenantId}`);
+    }
+
+    connection.activeOperations++;
+    connection.lastUsed = Date.now();
+  }
+
+  private async _markTenantOperationComplete(tenantId: string): Promise<void> {
+    const connection = this.tenantClients.get(tenantId);
+    if (!connection) {
+      return;
+    }
+
+    connection.activeOperations = Math.max(0, connection.activeOperations - 1);
+    connection.lastUsed = Date.now();
+
+    if (connection.activeOperations === 0 && connection.pendingDisconnect) {
+      await this._disconnectTenant(tenantId);
+    }
+  }
+
   getMetrics(): {
     version: string;
     environment: string;
-    totalConnections: number;
-    maxConnections: number;
+    totalTenantClientSlotsUsed: number;
+    maxTenantClients: number;
     utilizationPercent: number;
     healthStatus: 'healthy' | 'warning' | 'critical';
     pendingConnections: number;
     isShuttingDown: boolean;
+    activeTenantClients: number;
+    activeTenantOperations: number;
+    pendingDisconnects: number;
+    tenancyMode: 'database';
+    tenantPool: {
+      max: number;
+      min: number;
+      idleTimeoutMillis: number;
+      connectionTimeoutMillis: number;
+      maxLifetimeSeconds: number;
+    };
+    masterPool: {
+      max: number;
+      min: number;
+      idleTimeoutMillis: number;
+      connectionTimeoutMillis: number;
+      maxLifetimeSeconds: number;
+    };
+    estimatedMaxPostgresConnections: number;
+    estimatedPostgresConnectionsInUseUpperBound: number;
+    activeTenantDatabases: string[];
   } {
     const inUse = this.tenantClients.size + this.connectionLocks.size;
     const utilizationPercent = Math.round((inUse / this.config.MAX_CONNECTIONS) * 100);
+    const activeTenantDatabases = [...this.tenantClients.keys()].toSorted();
+    const activeTenantOperations = [...this.tenantClients.values()].reduce((total, connection) => total + connection.activeOperations, 0);
+    const pendingDisconnects = [...this.tenantClients.values()].filter((connection) => connection.pendingDisconnect).length;
+    const estimatedMaxPostgresConnections = MASTER_POOL_CONFIG.max + this.config.MAX_CONNECTIONS * TENANT_POOL_CONFIG.max;
+    const estimatedPostgresConnectionsInUseUpperBound =
+      MASTER_POOL_CONFIG.max + (this.tenantClients.size + this.connectionLocks.size) * TENANT_POOL_CONFIG.max;
 
     let healthStatus: 'healthy' | 'warning' | 'critical' = 'healthy';
     if (utilizationPercent >= 90) healthStatus = 'critical';
@@ -337,12 +435,33 @@ class PrismaClientManager {
     return {
       version: '7.7.0',
       environment: env.NODE_ENV,
-      totalConnections: inUse,
-      maxConnections: this.config.MAX_CONNECTIONS,
+      totalTenantClientSlotsUsed: inUse,
+      maxTenantClients: this.config.MAX_CONNECTIONS,
       utilizationPercent,
       healthStatus,
       pendingConnections: this.connectionLocks.size,
       isShuttingDown: this.isShuttingDown,
+      activeTenantClients: this.tenantClients.size,
+      activeTenantOperations,
+      pendingDisconnects,
+      tenancyMode: 'database',
+      tenantPool: {
+        max: TENANT_POOL_CONFIG.max,
+        min: TENANT_POOL_CONFIG.min,
+        idleTimeoutMillis: TENANT_POOL_CONFIG.idleTimeoutMillis,
+        connectionTimeoutMillis: TENANT_POOL_CONFIG.connectionTimeoutMillis,
+        maxLifetimeSeconds: TENANT_POOL_CONFIG.maxLifetimeSeconds,
+      },
+      masterPool: {
+        max: MASTER_POOL_CONFIG.max,
+        min: MASTER_POOL_CONFIG.min,
+        idleTimeoutMillis: MASTER_POOL_CONFIG.idleTimeoutMillis,
+        connectionTimeoutMillis: MASTER_POOL_CONFIG.connectionTimeoutMillis,
+        maxLifetimeSeconds: MASTER_POOL_CONFIG.maxLifetimeSeconds,
+      },
+      estimatedMaxPostgresConnections,
+      estimatedPostgresConnectionsInUseUpperBound,
+      activeTenantDatabases,
     };
   }
 }

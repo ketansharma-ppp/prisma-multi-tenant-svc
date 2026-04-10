@@ -7,7 +7,7 @@ async function startApplication(): Promise<void> {
     await loadEnvConfig();
 
     // Initialize master database connection first - fail fast if DB is unreachable
-    const { prismaClientManager } = await import('./database/prisma.connection.js'); // TODO:K
+    const { prismaClientManager } = await import('./database/prisma-db.connection.js');
     await prismaClientManager.initializeMasterConnection();
 
     const { Server: app } = await import('./server.js');

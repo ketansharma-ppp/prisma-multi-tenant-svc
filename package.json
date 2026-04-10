@@ -24,9 +24,12 @@
     "format": "prettier --write \"src/**/*.ts\"",
     "lint": "eslint \"src/**/*.ts\" --cache",
     "lint:fix": "eslint \"src/**/*.ts\" --fix --cache",
+    "load-test:schemas": "tsx src/scripts/multi-tenant-schema-load-test.ts",
+    "load-test:tenants": "tsx src/scripts/multi-tenant-load-test.ts",
     "prisma": "prisma migrate dev",
     "start:dev": "prisma generate && npm run lint:fix && npm run format && tsc --noEmit && tsx watch src/index.ts",
     "start:prod": "npm run clean && prisma generate && npm run build && node --enable-source-maps dist/index.js",
+    "test": "node --import tsx --test src/**/*.test.ts",
     "prepare": "husky"
   },
   "dependencies": {

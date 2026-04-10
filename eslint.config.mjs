@@ -13,7 +13,7 @@ import globals from 'globals';
 export default defineConfig([
   {
     // 1. Global Ignores
-    ignores: ['dist/**', 'node_modules/**', '*.config.mjs', 'prisma.config.ts', 'src/generated/**'],
+    ignores: ['dist/**', 'node_modules/**', '*.config.mjs', 'prisma.config.ts', 'src/generated/**', 'src/scripts/**/*load-test*.ts'],
   },
 
   // 2. Base ESLint + TypeScript Configs

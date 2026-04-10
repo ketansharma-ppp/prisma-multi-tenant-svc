@@ -1,4 +1,4 @@
-model Tenant {
+model DbTenant {
   id           String   @id @default(uuid())
   dbName       String   @unique @db.VarChar(60)
   businessName String   @db.VarChar(200)

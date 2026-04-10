@@ -281,6 +281,18 @@ CREATE TABLE "ContactDocument" (
 );
 
 -- CreateTable
+CREATE TABLE "DbTenant" (
+    "id" TEXT NOT NULL,
+    "dbName" VARCHAR(60) NOT NULL,
+    "businessName" VARCHAR(200) NOT NULL,
+    "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "DbTenant_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
 CREATE TABLE "Dimension" (
     "id" TEXT NOT NULL,
     "businessId" TEXT NOT NULL,
@@ -462,15 +474,15 @@ CREATE TABLE "InvoicePaymentRequest" (
 );
 
 -- CreateTable
-CREATE TABLE "Tenant" (
+CREATE TABLE "SchemaTenant" (
     "id" TEXT NOT NULL,
-    "dbName" VARCHAR(60) NOT NULL,
+    "schemaName" VARCHAR(60) NOT NULL,
     "businessName" VARCHAR(200) NOT NULL,
     "isActive" BOOLEAN NOT NULL DEFAULT true,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
-    CONSTRAINT "Tenant_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "SchemaTenant_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -575,6 +587,9 @@ CREATE UNIQUE INDEX "Contact_businessId_externalId_isCustomer_key" ON "Contact"(
 CREATE INDEX "ContactDocument_contactId_idx" ON "ContactDocument"("contactId");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "DbTenant_dbName_key" ON "DbTenant"("dbName");
+
+-- CreateIndex
 CREATE INDEX "Dimension_businessId_idx" ON "Dimension"("businessId");
 
 -- CreateIndex
@@ -608,7 +623,7 @@ CREATE INDEX "BillPaymentRequest_businessId_idx" ON "BillPaymentRequest"("busine
 CREATE INDEX "InvoicePaymentRequest_businessId_idx" ON "InvoicePaymentRequest"("businessId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "Tenant_dbName_key" ON "Tenant"("dbName");
+CREATE UNIQUE INDEX "SchemaTenant_schemaName_key" ON "SchemaTenant"("schemaName");
 
 -- CreateIndex
 CREATE INDEX "VendorCredit_businessId_idx" ON "VendorCredit"("businessId");

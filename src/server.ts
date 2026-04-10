@@ -4,7 +4,8 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { registerRoutes } from './api/routes/index.route.js';
 import { env } from './config/process-env.js';
 import { SERVICE_CONFIG } from './config/service-config.js';
-import { prismaClientManager } from './database/prisma.connection.js';
+import { prismaClientManager } from './database/prisma-db.connection.js';
+import { schemaPrismaClientManager } from './database/prisma-schema.connection.js';
 import { errorHandler } from './middlewares/error.middleware.js';
 import { logger } from './shared/logger.js';
 
@@ -122,6 +123,10 @@ const shutdown = async (): Promise<void> => {
   // Shutdown all services independently - each continues even if others fail
   await safeShutdown('Prisma connections', async () => {
     await prismaClientManager.disconnectAll();
+  });
+
+  await safeShutdown('Schema Prisma connections', async () => {
+    await schemaPrismaClientManager.disconnectAll();
   });
 
   // Report all collected errors to Sentry and properly close
