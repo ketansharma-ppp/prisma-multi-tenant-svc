@@ -1,0 +1,14 @@
+model InvoicePaymentRequest {
+  id               String @id @default(uuid())
+  businessId       String // TODO: Review later if this is needed
+  invoiceId        String
+  paymentRequestId String // Later change this to paymentRequest mapping from Postgres
+
+  status    PG_PaymentRequestStatus
+  createdAt DateTime                @default(now())
+  updatedAt DateTime                @updatedAt
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@index([businessId])
+}

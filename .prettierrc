@@ -1,0 +1,14 @@
+{
+  "semi": true,
+  "trailingComma": "all",
+  "singleQuote": true,
+  "proseWrap": "preserve",
+  "tabWidth": 2,
+  "endOfLine": "lf",
+  "bracketSpacing": true,
+  "arrowParens": "always",
+  "useTabs": false,
+  "printWidth": 140,
+  "bracketSameLine": true,
+  "singleAttributePerLine": false
+}

@@ -1,0 +1,71 @@
+model BankTransaction {
+  id                  String        @id @default(uuid())
+  entityId            String
+  entityType          PG_EntityType @default(BUSINESS)
+  externalAccountId   String
+  paymentInstrumentId String
+  name                String
+  currency            String        @default("USD")
+  amount              Decimal       @db.Decimal(12, 2)
+  authorizedDate      DateTime
+  transactionDate     DateTime
+  merchantName        String?
+  paymentMethod       String?
+  transactionId       String
+  refNumber           String?
+  category            String?
+  systemCategory      String?
+  location            String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([entityId, externalAccountId, transactionId])
+  @@index([entityId])
+  @@index([entityId, paymentInstrumentId, transactionDate])
+}
+
+model PlaidBalanceHistory {
+  id                        String  @id @default(uuid())
+  entityId                  String
+  externalAccountId         String
+  plaidInstituteId          String
+  currentAccessibleBalance  Decimal @db.Decimal(12, 2)
+  previousAccessibleBalance Decimal @default(0.00) @db.Decimal(12, 2)
+  currentAvailableBalance   Decimal @db.Decimal(12, 2)
+  previousAvailableBalance  Decimal @default(0.00) @db.Decimal(12, 2)
+
+  isRealTimeBalance Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([entityId])
+}
+
+model ArchivedBankTransaction {
+  id                  String        @id @default(uuid())
+  entityId            String
+  entityType          PG_EntityType @default(BUSINESS)
+  externalAccountId   String
+  paymentInstrumentId String
+  name                String
+  currency            String        @default("USD")
+  amount              Decimal       @db.Decimal(12, 2)
+  authorizedDate      DateTime
+  transactionDate     DateTime
+  merchantName        String?
+  paymentMethod       String?
+  transactionId       String
+  refNumber           String?
+  category            String?
+  systemCategory      String?
+  location            String?
+
+  originalCreatedAt DateTime
+  originalUpdatedAt DateTime
+  archivedAt        DateTime @default(now())
+
+  @@index([entityId])
+  @@index([entityId, paymentInstrumentId, transactionDate])
+}

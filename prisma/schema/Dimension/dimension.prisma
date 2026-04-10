@@ -1,0 +1,31 @@
+model Dimension {
+  id         String @id @default(uuid())
+  businessId String
+  externalId String
+
+  name String
+  data Json   @default("{}") // Example {}
+
+  dimensionType PG_DimensionType
+
+  isActive          Boolean        @default(true)
+  source            PG_EntrySource
+  syncStatus        PG_SyncStatus
+  syncError         Json           @default("[]")
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  externalCreatedAt DateTime?
+  externalUpdatedAt DateTime?
+
+  InvoiceLocationDimension   InvoiceLine[] @relation("InvoiceLocationDimension")
+  InvoiceDepartmentDimension InvoiceLine[] @relation("InvoiceDepartmentDimension")
+  InvoiceClassDimension      InvoiceLine[] @relation("InvoiceClassDimension")
+
+  BillLocationDimension   BillLine[] @relation("BillLocationDimension")
+  BillDepartmentDimension BillLine[] @relation("BillDepartmentDimension")
+  BillClassDimension      BillLine[] @relation("BillClassDimension")
+
+  @@unique([businessId, externalId, dimensionType])
+  // Index on businessId
+  @@index([businessId])
+}

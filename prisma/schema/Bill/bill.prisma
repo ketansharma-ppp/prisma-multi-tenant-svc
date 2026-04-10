@@ -1,0 +1,137 @@
+model Bill {
+  id         String  @id @default(uuid())
+  businessId String
+  externalId String?
+
+  contactId   String
+  refNo       String
+  date        DateTime      @db.Date
+  dueDate     DateTime      @db.Date
+  description String?
+  currency    String        @default("USD")
+  amount      Decimal       @db.Decimal(12, 2)
+  discount    Decimal       @db.Decimal(12, 2)
+  balance     Decimal       @db.Decimal(12, 2)
+  netTerm     Int?
+  coaId       String?
+  attachments Json          @default("[]") // [ { "filePath": String, "fileName": String, "fileType": String , "attachmentType": String, "createdAt": DateTime } ]
+  markAsPaid  Json          @default("[]") // [ {  "amount": Decimal @db.Decimal(12, 2), "date": DateTime, "paymentInstrumentId": String, paymentMethod: String }]
+  draftBillId String?
+  status      PG_BillStatus
+
+  externalPaymentIds Json @default("[]")
+
+  source            PG_EntrySource
+  syncStatus        PG_SyncStatus
+  syncError         Json           @default("[]")
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  externalCreatedAt DateTime?
+  externalUpdatedAt DateTime?
+
+  metadata Json @default("{}")
+
+  billLines                BillLine[]
+  billPaymentRequests      BillPaymentRequest[]
+  vendorCreditBillMappings VendorCreditBillMapping[]
+
+  contact   Contact         @relation(fields: [contactId], references: [id])
+  coa       ChartOfAccount? @relation(fields: [coaId], references: [id])
+  draftBill DraftBill?      @relation(fields: [draftBillId], references: [id])
+
+  @@unique([businessId, externalId])
+  // Index on businessId
+  @@index([businessId])
+}
+
+model BillLine {
+  id         String @id @default(uuid())
+  businessId String
+  billId     String
+
+  description String?
+  itemId      String?
+  coaId       String?
+  lineNumber  Int
+  amount      Decimal @db.Decimal(12, 2)
+  discount    Decimal @db.Decimal(12, 2)
+  quantity    Decimal @db.Decimal(12, 2)
+  unitPrice   Decimal @db.Decimal(12, 2)
+
+  locationId   String?
+  departmentId String?
+  classId      String?
+
+  bill       Bill            @relation(fields: [billId], references: [id])
+  item       Item?           @relation(fields: [itemId], references: [id])
+  coa        ChartOfAccount? @relation(fields: [coaId], references: [id])
+  location   Dimension?      @relation("BillLocationDimension", fields: [locationId], references: [id])
+  department Dimension?      @relation("BillDepartmentDimension", fields: [departmentId], references: [id])
+  class      Dimension?      @relation("BillClassDimension", fields: [classId], references: [id])
+
+  // Index on billId
+  @@index([billId])
+}
+
+// we will not delete the draft bill after creation, we will only update the status.
+model DraftBill {
+  id         String @id @default(uuid())
+  businessId String
+
+  contactId   String?
+  refNo       String?
+  date        DateTime @db.Date
+  dueDate     DateTime @db.Date
+  description String?
+  currency    String   @default("USD")
+  amount      Decimal? @db.Decimal(12, 2)
+  discount    Decimal? @db.Decimal(12, 2)
+  netTerm     Int?
+
+  mailBoxId   String?
+  attachments Json    @default("[]") // [ { "filePath": String, "fileName": String, "fileType": String } ]
+
+  lines    Json @default("[]") // [ { "description": String?, "itemId": String?, "coaId": String?, "lineNumber": Int, "amount": Decimal @db.Decimal(12, 2), "quantity": Decimal @db.Decimal(12, 2), "unitPrice": Decimal @db.Decimal(12, 2) } ]
+  metadata Json @default("{}")
+
+  type      PG_DraftType
+  status    PG_DraftStatus
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  Bill Bill[]
+
+  contact Contact? @relation(fields: [contactId], references: [id])
+
+  // Index on businessId
+  @@index([businessId])
+}
+
+model UnparsedBill {
+  id         String @id @default(uuid())
+  businessId String
+  externalId String
+
+  externalContactId String
+  refNo             String
+  date              DateTime @db.Date
+  dueDate           DateTime @db.Date
+  description       String?
+  currency          String   @default("USD")
+  amount            Decimal  @db.Decimal(12, 2)
+  discount          Decimal  @db.Decimal(12, 2)
+  balance           Decimal  @db.Decimal(12, 2)
+
+  externalCoaId String?
+  status        PG_BillStatus
+
+  lines Json @default("[]") // [ { "description": String?, "externalItemId": String?, "externalCoaId": String?, "lineNumber": Int, "amount": Decimal @db.Decimal(12, 2), "discount": Decimal @db.Decimal(12, 2), "quantity": Decimal @db.Decimal(12, 2), "unitPrice": Decimal @db.Decimal(12, 2) } ]
+
+  source            PG_EntrySource
+  createdAt         DateTime       @default(now())
+  externalCreatedAt DateTime?
+  externalUpdatedAt DateTime?
+
+  // Index on businessId
+  @@index([businessId])
+}

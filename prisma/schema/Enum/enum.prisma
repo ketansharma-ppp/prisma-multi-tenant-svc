@@ -1,0 +1,111 @@
+//  This file contains the enums for the Postgres (Prisma) database.
+//  These enums should be always start with PG prefix, to keep it clear wherever these enums are used in any service. 
+//  usage example import { PG_EntityType } from '@forwardlyhq/fly-db-library';
+
+enum PG_EntityType {
+  USER
+  BUSINESS
+}
+
+enum PG_BillStatus {
+  DRAFT
+  VOID
+  APPROVED
+  DELETED
+}
+
+enum PG_ParentAccountType {
+  TO_BE_FIXED // 0
+  BANK // 1
+  ACCOUNTS_RECEIVABLE // 2
+  OTHER_CURRENT_ASSETS // 3
+  OTHER_ASSETS // 4
+  FIXED_ASSETS // 5
+  CREDIT_CARD // 6
+  ACCOUNTS_PAYABLE // 7
+  OTHER_CURRENT_LIABILITIES // 8
+  LONG_TERM_LIABILITIES // 9
+  EQUITY // 10
+  COST_OF_GOODS_SOLD // 11
+  EXPENSES // 12
+  OTHER_EXPENSES // 13
+  INCOME // 14
+  OTHER_INCOME // 15
+}
+
+enum PG_EntrySource {
+  QBO
+  XERO
+  FRESHBOOKS
+  ZOHOBOOKS
+  SAGE_INTACCT
+
+  SHOPIFY
+  EMAIL
+
+  MANUAL
+}
+
+enum PG_SyncStatus {
+  PENDING
+  PROCESSING
+  SYNCED
+  FAILED
+}
+
+enum PG_InvoiceStatus {
+  DRAFT
+  VOID
+  APPROVED
+  DELETED
+}
+
+enum PG_ItemType {
+  UNKNOWN
+  INVENTORY
+  SERVICE
+  NON_INVENTORY
+}
+
+enum PG_DraftStatus {
+  DRAFT
+  CREATED
+}
+
+enum PG_DraftType {
+  OCR
+  MANUAL
+}
+
+enum PG_PaymentRequestStatus {
+  IN_QUEUE
+  PENDING
+  APPROVED
+  PROCESSING
+  FAILED
+  DECLINED
+  CANCELLED
+  DELIVERED
+  EXPIRED
+  PARTIAL_PAID
+  REVERSED
+  DELETED
+  REJECTED
+  SCHEDULED
+}
+
+enum PG_ContactDocumentEntityType {
+  CUSTOMER
+  VENDOR
+}
+
+enum PG_ContactDocumentType {
+  TAX
+  OTHER
+}
+
+enum PG_DimensionType {
+  DEPARTMENT
+  CLASS
+  LOCATION
+}

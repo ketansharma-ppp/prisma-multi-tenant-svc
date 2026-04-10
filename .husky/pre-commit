@@ -1,0 +1,5 @@
+# Type-check entire project (must pass for commit to proceed)
+npx tsc --noEmit
+
+# Run lint-staged for staged files
+npx lint-staged

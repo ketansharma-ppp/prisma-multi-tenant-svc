@@ -1,0 +1,8 @@
+model Tenant {
+  id           String   @id @default(uuid())
+  dbName       String   @unique @db.VarChar(60)
+  businessName String   @db.VarChar(200)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}

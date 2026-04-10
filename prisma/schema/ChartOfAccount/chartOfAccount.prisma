@@ -1,0 +1,34 @@
+model ChartOfAccount {
+  id         String  @id @default(uuid())
+  businessId String
+  externalId String?
+
+  name              String
+  description       String?
+  baseCurrency      String               @default("USD")
+  parentAccountType PG_ParentAccountType
+  accountNumber     String?
+
+  isActive          Boolean        @default(true)
+  source            PG_EntrySource
+  syncStatus        PG_SyncStatus
+  syncError         Json           @default("[]")
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  externalCreatedAt DateTime?
+  externalUpdatedAt DateTime?
+
+  itemsIncome  Item[] @relation("incomeCOA")
+  itemsExpense Item[] @relation("expenseCOA")
+
+  bills             Bill[]
+  billLines         BillLine[]
+  invoices          Invoice[]
+  invoiceLines      InvoiceLine[]
+  vendorCredits     VendorCredit[]
+  vendorCreditLines VendorCreditLine[]
+
+  @@unique([businessId, externalId])
+  // Index on businessId
+  @@index([businessId])
+}
