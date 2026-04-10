@@ -9,7 +9,7 @@ export async function registerRoutes(fastify: FastifyInstance): Promise<void> {
   // Register route groups
   await fastify.register(
     async (instance: FastifyInstance): Promise<void> => {
-      // Auth routes
+      // Tenant routes
       await instance.register(dbTenantRoutes, { prefix: '/db-tenant' });
       await instance.register(schemaTenantRoutes, { prefix: '/schema-tenant' });
 
